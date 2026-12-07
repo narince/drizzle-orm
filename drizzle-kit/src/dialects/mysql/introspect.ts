@@ -41,6 +41,20 @@ export const fromDatabaseForDrizzle = async (
 	return res;
 };
 
+const isMissingCheckConstraintsTable = (err: unknown): boolean => {
+	const e = err as { code?: unknown; errno?: unknown; message?: unknown; cause?: unknown } | null | undefined;
+	if (!e || typeof e !== 'object') return false;
+	if (e.code === 'ER_NO_SUCH_TABLE' || e.errno === 1146) return true;
+	if (
+		typeof e.message === 'string'
+		&& /CHECK_CONSTRAINTS/i.test(e.message)
+		&& /doesn't exist/i.test(e.message)
+	) {
+		return true;
+	}
+	return e.cause ? isMissingCheckConstraintsTable(e.cause) : false;
+};
+
 export const fromDatabase = async (
 	db: DB,
 	schema: string,
@@ -459,11 +473,12 @@ export const fromDatabase = async (
 	// CHECKS
 
 	progressCallback('checks', 0, 'fetching');
-	const checks = await db.query<{
+	type CheckRow = {
 		TABLE_NAME: string;
 		CONSTRAINT_NAME: string;
 		CHECK_CLAUSE: string;
-	}>(`
+	};
+	const checks = await db.query<CheckRow>(`
 		SELECT
 			tc.TABLE_NAME, 
 			tc.CONSTRAINT_NAME, 
@@ -477,7 +492,11 @@ export const fromDatabase = async (
 	`).then((rows) => {
 		queryCallback('checks', rows, null);
 		return rows;
-	}).catch((err) => {
+	}).catch((err): CheckRow[] => {
+		if (isMissingCheckConstraintsTable(err)) {
+			queryCallback('checks', [], null);
+			return [];
+		}
 		queryCallback('checks', [], err);
 		throw err;
 	});
